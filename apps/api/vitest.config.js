@@ -1,4 +1,10 @@
 import { defineConfig } from 'vitest/config';
+import dotenv from 'dotenv';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: join(__dirname, '.env.test'), override: true });
 
 export default defineConfig({
   test: {
