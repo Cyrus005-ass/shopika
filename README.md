@@ -9,7 +9,7 @@ shopika/
 │  │  │  ├─ config/       lecture centralisée de l'environnement (URLs, tarifs, délais)
 │  │  │  ├─ modules/      un dossier par domaine : <nom>/<nom>.routes.js (+ <nom>.service.js)
 │  │  │  │               auth · stores · products · categories · orders · payments · marketplace
-│  │  │  │               favorites · notifications · support · admin · cron · system
+│  │  │  │               favorites · notifications · support · admin · cron · system · disputes
 │  │  │  ├─ middleware/   auth, rôles, limitation de débit, erreurs
 │  │  │  └─ lib/          briques réutilisables (escrow, e-mails, FedaPay, validateurs, abonnement…)
 │  │  ├─ prisma/          schéma + migrations
@@ -44,4 +44,6 @@ Les tâches planifiées (`apps/api/vercel.json`) : `expire-orders` (minuit), `au
 `AUTO_CONFIRM_DAYS` (7) · `PASSWORD_RESET_MINUTES` (30) · `FRONT_URL` (ou `CLIENT_APP_URL`) — voir `apps/api/.env.example`.
 ## Flux d'argent
 Le client paie → fonds en séquestre → livraison confirmée (client, code de livraison, ou **confirmation automatique** après `AUTO_CONFIRM_DAYS` jours sans litige) → fonds libérés → versement Mobile Money au marchand par l'admin. Un litige bloque les fonds.
+## Litiges (disputes)
+Nouveaux : `disputes` (motif, description, décision) et `dispute_messages` (échanges, photos). Le client ouvre un litige depuis sa commande, le marchand répond avec ses preuves, l'administre voit tout le dossier et tranche. Seules les parties concernées et les admis voient un litige ; les photos doivent être de vraies images JPEG, PNG ou WebP. RLS activé sur les 13 tables du projet : la clé `anon` ne peut plus lire les comptes et mots de passe chiffrés.
 Plus de détails : `docs/` (déploiement sans interruption, thèmes boutique, journal d'audit).
