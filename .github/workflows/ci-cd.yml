@@ -66,6 +66,8 @@ jobs:
           DATABASE_URL: postgresql://shopika:testpass@localhost:5432/shopika_test
         working-directory: apps/api
       - run: npm run test
+        env:
+          DATABASE_URL: postgresql://shopika:testpass@localhost:5432/shopika_test
         working-directory: apps/api
 
   gate:
