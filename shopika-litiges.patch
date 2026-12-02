@@ -1,0 +1,1445 @@
+diff --git a/apps/admin/src/api.js b/apps/admin/src/api.js
+index 46948da..3bdf580 100644
+--- a/apps/admin/src/api.js
++++ b/apps/admin/src/api.js
+@@ -53,7 +53,18 @@ export const adminApi = {
+   refundsPending: () => api.get('/admin/refunds/pending'),
+   refund: (storeOrderId) => api.post(`/admin/refunds/${storeOrderId}`),
+   disputes: () => api.get('/admin/disputes'),
+-  resolveDispute: (id, resolution) => api.patch(`/admin/disputes/${id}/resolve`, { resolution }),
++  resolveDispute: (id, resolution, note) => api.patch(`/admin/disputes/${id}/resolve`, { resolution, note }),
++  disputeThread: (id) => api.get(`/disputes/${id}`),
++  sendDisputeMessage: (id, body, attachmentUrl) => api.post(`/disputes/${id}/messages`, { body, attachmentUrl }),
++  // Photo jointe : envoi multipart (pas de Content-Type JSON, le navigateur fixe la frontière).
++  uploadDisputeImage: async (file) => {
++    const form = new FormData();
++    form.append('image', file);
++    const res = await fetch(`${API_BASE}/disputes/upload`, { method: 'POST', headers: { Authorization: `Bearer ${getToken()}` }, body: form });
++    const data = await res.json().catch(() => ({}));
++    if (!res.ok) throw new Error(data.error || data.message || "Envoi de la photo impossible");
++    return data.url;
++  },
+   supportMessages: () => api.get('/admin/support'),
+   replySupport: (id, reply) => api.patch(`/admin/support/${id}/reply`, { reply }),
+   stores: () => api.get('/admin/stores'),
+diff --git a/apps/admin/src/components/DisputeThread.jsx b/apps/admin/src/components/DisputeThread.jsx
+new file mode 100644
+index 0000000..76de3f8
+--- /dev/null
++++ b/apps/admin/src/components/DisputeThread.jsx
+@@ -0,0 +1,75 @@
++import React, { useEffect, useRef, useState } from 'react';
++import { adminApi } from '../api';
++
++const ROLE = { client: 'Client', marchand: 'Marchand', admin: 'Équipe Shopika' };
++const REASONS = { non_recu: 'Colis non reçu', non_conforme: 'Produit non conforme', endommage: 'Produit endommagé', autre: 'Autre problème' };
++const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '');
++const when = (d) => new Date(d).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
++
++// Fil de discussion d'un litige côté admin : lit tout, peut écrire (visible du client et du marchand).
++export default function DisputeThread({ storeOrderId, initial }) {
++  const [dispute, setDispute] = useState(initial || null);
++  const [text, setText] = useState('');
++  const [file, setFile] = useState(null);
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState('');
++  const box = useRef(null);
++
++  const reload = () => adminApi.disputeThread(storeOrderId).then(setDispute).catch(() => {});
++  useEffect(() => { reload(); }, [storeOrderId]);
++  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [dispute?.messages?.length]);
++
++  if (!dispute) return <p className="text-sm text-gray-400">Chargement du dossier…</p>;
++  const open = dispute.status === 'ouvert';
++
++  async function send(e) {
++    e.preventDefault();
++    if (!text.trim() && !file) { setError('Écrivez un message ou joignez une photo.'); return; }
++    setBusy(true); setError('');
++    try {
++      const url = file ? await adminApi.uploadDisputeImage(file) : undefined;
++      await adminApi.sendDisputeMessage(storeOrderId, text.trim(), url);
++      setText(''); setFile(null);
++      await reload();
++    } catch (err) {
++      setError(err.message || 'Envoi impossible');
++    } finally { setBusy(false); }
++  }
++
++  return (
++    <div className="mt-4 border-t border-gray-100 pt-4">
++      <div className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-1">Motif : {REASONS[dispute.reason] || dispute.reason}</div>
++      <p className="text-sm text-gray-700 bg-gray-50 rounded-xl p-3 whitespace-pre-wrap">{dispute.description}</p>
++
++      <div ref={box} className="mt-3 space-y-2 max-h-72 overflow-y-auto pr-1">
++        {dispute.messages.length === 0 && <p className="text-xs text-gray-400 text-center py-2">Aucun échange pour l'instant.</p>}
++        {dispute.messages.map((m) => (
++          <div key={m.id} className={`max-w-[88%] rounded-xl px-3 py-2 text-sm ${m.authorRole === 'admin' ? 'ml-auto bg-green-50' : m.authorRole === 'client' ? 'bg-blue-50' : 'bg-orange-50'}`}>
++            <div className="text-[11px] font-semibold text-gray-500 mb-0.5">{ROLE[m.authorRole] || m.authorRole}{m.authorName && m.authorRole !== 'admin' ? ` · ${m.authorName}` : ''} · {when(m.createdAt)}</div>
++            {m.body && <div className="whitespace-pre-wrap break-words">{m.body}</div>}
++            {safeUrl(m.attachmentUrl) && (
++              <a href={safeUrl(m.attachmentUrl)} target="_blank" rel="noopener noreferrer">
++                <img src={safeUrl(m.attachmentUrl)} alt="Pièce jointe" loading="lazy" className="mt-2 rounded-lg max-h-40 object-cover" />
++              </a>
++            )}
++          </div>
++        ))}
++      </div>
++
++      {open && (
++        <form onSubmit={send} className="mt-3 space-y-2">
++          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} maxLength={2000} placeholder="Message visible par le client et le marchand…" className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm" />
++          <div className="flex items-center gap-3 flex-wrap">
++            <label className="text-xs font-semibold border border-gray-200 rounded-full px-3 py-1.5 cursor-pointer">
++              📎 Photo
++              <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => setFile(e.target.files[0] || null)} />
++            </label>
++            {file && <span className="text-xs text-gray-500 truncate max-w-[160px]">{file.name}</span>}
++            {error && <span className="text-xs text-red-600">{error}</span>}
++            <button disabled={busy} className="ml-auto btn-primary text-sm disabled:opacity-50">{busy ? 'Envoi…' : 'Envoyer'}</button>
++          </div>
++        </form>
++      )}
++    </div>
++  );
++}
+diff --git a/apps/admin/src/pages/Disputes.jsx b/apps/admin/src/pages/Disputes.jsx
+index f91f08a..6a4ea14 100644
+--- a/apps/admin/src/pages/Disputes.jsx
++++ b/apps/admin/src/pages/Disputes.jsx
+@@ -1,11 +1,13 @@
+ import React, { useEffect, useState } from 'react';
+ import { adminApi } from '../api';
++import DisputeThread from '../components/DisputeThread';
+ 
+ export default function Disputes() {
+   const [items, setItems] = useState([]);
+   const [loading, setLoading] = useState(true);
+   const [busyId, setBusyId] = useState(null);
+   const [notice, setNotice] = useState('');
++  const [notes, setNotes] = useState({}); // motif de décision saisi par litige
+ 
+   useEffect(() => {
+     adminApi.disputes().then(setItems).catch(console.error).finally(() => setLoading(false));
+@@ -20,7 +22,7 @@ export default function Disputes() {
+ 
+     setBusyId(so.id);
+     try {
+-      await adminApi.resolveDispute(so.id, resolution);
++      await adminApi.resolveDispute(so.id, resolution, (notes[so.id] || '').trim() || undefined);
+       // Le litige est tranché : il quitte la liste (avant, il y restait avec un statut périmé).
+       setItems((s) => s.filter((x) => x.id !== so.id));
+       setNotice(
+@@ -87,6 +89,17 @@ export default function Disputes() {
+                   </button>
+                 </div>
+               </div>
++              <DisputeThread storeOrderId={so.id} initial={so.dispute ? { ...so.dispute, messages: so.dispute.messages.map((m) => ({ ...m, authorName: m.author?.fullName })), store: so.store, orderId: so.orderId, amount: Number(so.subtotal) } : null} />
++              <div className="mt-4">
++                <label className="text-xs font-semibold text-gray-500">Motif de votre décision (visible par le client et le marchand, facultatif)</label>
++                <textarea
++                  value={notes[so.id] || ''}
++                  onChange={(e) => setNotes((n) => ({ ...n, [so.id]: e.target.value }))}
++                  rows={2} maxLength={1000}
++                  className="mt-1 w-full border border-gray-200 rounded-xl px-3 py-2 text-sm"
++                  placeholder="Ex. : le marchand a fourni une preuve de remise au transporteur."
++                />
++              </div>
+             </div>
+           ))}
+         </div>
+diff --git a/apps/api/prisma/migrations/20261122000000_enable_rls_all_tables/migration.sql b/apps/api/prisma/migrations/20261122000000_enable_rls_all_tables/migration.sql
+new file mode 100644
+index 0000000..e342d51
+--- /dev/null
++++ b/apps/api/prisma/migrations/20261122000000_enable_rls_all_tables/migration.sql
+@@ -0,0 +1,16 @@
++-- Sécurité : Row Level Security activée sur toutes les tables, SANS règle d'accès.
++-- L'API se connecte avec le rôle propriétaire (postgres) qui contourne le RLS ; seuls les accès
++-- directs via l'API REST publique de Supabase (clé anon) sont bloqués. Idempotent.
++ALTER TABLE "public"."_prisma_migrations" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."users" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."stores" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."categories" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."products" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."orders" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."store_orders" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."order_items" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."notifications" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."support_messages" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."favorites" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."subscription_payments" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."admin_audit_logs" ENABLE ROW LEVEL SECURITY;
+diff --git a/apps/api/prisma/migrations/20261122000100_add_disputes/migration.sql b/apps/api/prisma/migrations/20261122000100_add_disputes/migration.sql
+new file mode 100644
+index 0000000..0157ced
+--- /dev/null
++++ b/apps/api/prisma/migrations/20261122000100_add_disputes/migration.sql
+@@ -0,0 +1,46 @@
++-- Litiges détaillés : motif, description, échanges client / marchand / admin. Ajout seulement.
++CREATE TABLE "disputes" (
++    "id" SERIAL NOT NULL,
++    "store_order_id" INTEGER NOT NULL,
++    "opened_by_id" INTEGER NOT NULL,
++    "reason" TEXT NOT NULL,
++    "description" TEXT NOT NULL,
++    "status" TEXT NOT NULL DEFAULT 'ouvert',
++    "admin_note" TEXT,
++    "resolved_by_id" INTEGER,
++    "resolved_at" TIMESTAMP(3),
++    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++
++    CONSTRAINT "disputes_pkey" PRIMARY KEY ("id")
++);
++
++CREATE TABLE "dispute_messages" (
++    "id" SERIAL NOT NULL,
++    "dispute_id" INTEGER NOT NULL,
++    "author_id" INTEGER NOT NULL,
++    "author_role" TEXT NOT NULL,
++    "body" TEXT NOT NULL,
++    "attachment_url" TEXT,
++    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++
++    CONSTRAINT "dispute_messages_pkey" PRIMARY KEY ("id")
++);
++
++CREATE UNIQUE INDEX "disputes_store_order_id_key" ON "disputes"("store_order_id");
++CREATE INDEX "dispute_messages_dispute_id_created_at_idx" ON "dispute_messages"("dispute_id", "created_at");
++
++ALTER TABLE "disputes" ADD CONSTRAINT "disputes_store_order_id_fkey" FOREIGN KEY ("store_order_id") REFERENCES "store_orders"("id") ON DELETE CASCADE ON UPDATE CASCADE;
++ALTER TABLE "disputes" ADD CONSTRAINT "disputes_opened_by_id_fkey" FOREIGN KEY ("opened_by_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
++ALTER TABLE "dispute_messages" ADD CONSTRAINT "dispute_messages_dispute_id_fkey" FOREIGN KEY ("dispute_id") REFERENCES "disputes"("id") ON DELETE CASCADE ON UPDATE CASCADE;
++ALTER TABLE "dispute_messages" ADD CONSTRAINT "dispute_messages_author_id_fkey" FOREIGN KEY ("author_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
++
++-- Même politique de sécurité que les autres tables : RLS actif, aucun accès public.
++ALTER TABLE "public"."disputes" ENABLE ROW LEVEL SECURITY;
++ALTER TABLE "public"."dispute_messages" ENABLE ROW LEVEL SECURITY;
++
++-- Les sous-commandes déjà en litige reçoivent une fiche de litige (motif « autre »).
++INSERT INTO "disputes" ("store_order_id", "opened_by_id", "reason", "description")
++SELECT so."id", o."client_id", 'autre', 'Litige ouvert avant la mise en place du formulaire détaillé.'
++FROM "store_orders" so JOIN "orders" o ON o."id" = so."order_id"
++WHERE so."status" = 'litige'
++ON CONFLICT ("store_order_id") DO NOTHING;
+diff --git a/apps/api/prisma/schema.prisma b/apps/api/prisma/schema.prisma
+index 3068df7..a0651b2 100644
+--- a/apps/api/prisma/schema.prisma
++++ b/apps/api/prisma/schema.prisma
+@@ -71,6 +71,8 @@ model User {
+   supportMessages SupportMessage[]
+   favorites    Favorite[]
+   auditLogs    AdminAuditLog[]
++  disputesOpened  Dispute[]        @relation("DisputeOpenedBy")
++  disputeMessages DisputeMessage[] @relation("DisputeMessageAuthor")
+   tokenVersion Int @default(0) @map("token_version")
+ 
+   @@map("users")
+@@ -267,6 +269,7 @@ model StoreOrder {
+ 
+   createdAt     DateTime     @default(now()) @map("created_at")
+   items         OrderItem[]
++  dispute       Dispute?
+ 
+   @@map("store_orders")
+ }
+@@ -363,3 +366,41 @@ model AdminAuditLog {
+   @@index([createdAt])
+   @@map("admin_audit_logs")
+ }
++
++// Litige sur une sous-commande : le client explique le problème, puis client, marchand
++// et admin échangent (messages + photos) avant que l'admin tranche. Un litige par sous-commande.
++model Dispute {
++  id           Int        @id @default(autoincrement())
++  storeOrderId Int        @unique @map("store_order_id")
++  storeOrder   StoreOrder @relation(fields: [storeOrderId], references: [id], onDelete: Cascade)
++  openedById   Int        @map("opened_by_id")
++  openedBy     User       @relation("DisputeOpenedBy", fields: [openedById], references: [id], onDelete: Restrict)
++  // non_recu | non_conforme | endommage | autre
++  reason       String
++  description  String     @db.Text
++  // ouvert | resolu_marchand | resolu_client
++  status       String     @default("ouvert")
++  adminNote    String?    @map("admin_note") @db.Text
++  resolvedById Int?       @map("resolved_by_id")
++  resolvedAt   DateTime?  @map("resolved_at")
++  createdAt    DateTime   @default(now()) @map("created_at")
++  messages     DisputeMessage[]
++
++  @@map("disputes")
++}
++
++model DisputeMessage {
++  id            Int      @id @default(autoincrement())
++  disputeId     Int      @map("dispute_id")
++  dispute       Dispute  @relation(fields: [disputeId], references: [id], onDelete: Cascade)
++  authorId      Int      @map("author_id")
++  author        User     @relation("DisputeMessageAuthor", fields: [authorId], references: [id], onDelete: Restrict)
++  // client | marchand | admin (rôle au moment de l'envoi)
++  authorRole    String   @map("author_role")
++  body          String   @db.Text
++  attachmentUrl String?  @map("attachment_url")
++  createdAt     DateTime @default(now()) @map("created_at")
++
++  @@index([disputeId, createdAt])
++  @@map("dispute_messages")
++}
+diff --git a/apps/api/src/app.js b/apps/api/src/app.js
+index 5bd1777..adec685 100644
+--- a/apps/api/src/app.js
++++ b/apps/api/src/app.js
+@@ -14,6 +14,7 @@ const notificationsRoutes = require('./modules/notifications/notifications.route
+ const favoritesRoutes = require('./modules/favorites/favorites.routes');
+ const marketplaceRoutes = require('./modules/marketplace/marketplace.routes');
+ const cronRoutes = require('./modules/cron/cron.routes');
++const disputesRoutes = require('./modules/disputes/disputes.routes');
+ const systemRoutes = require('./modules/system/system.routes');
+ 
+ const app = express();
+@@ -54,6 +55,7 @@ app.use('/api/notifications', notificationsRoutes);
+ app.use('/api/favorites', favoritesRoutes);
+ app.use('/api/marketplace', marketplaceRoutes);
+ app.use('/api/cron', cronRoutes);
++app.use('/api/disputes', disputesRoutes);
+ // /api/version et /api/health/ready : utilisés par le CI et la supervision après un déploiement.
+ app.use('/api', systemRoutes);
+ // /api/orders géré par ordersRoutes (compat client + merchant)
+diff --git a/apps/api/src/disputes.test.js b/apps/api/src/disputes.test.js
+new file mode 100644
+index 0000000..d0f5191
+--- /dev/null
++++ b/apps/api/src/disputes.test.js
+@@ -0,0 +1,119 @@
++import { describe, it, expect, beforeAll, afterAll } from 'vitest';
++import { createRequire } from 'module';
++import http from 'http';
++const require = createRequire(import.meta.url);
++const { validateOpen, validateMessage, roleInDispute, recipientsOf } = require('./lib/disputes');
++
++describe('règles de litige (pures)', () => {
++  it("l'ouverture exige un motif connu et une description d'au moins 10 caractères", () => {
++    expect(validateOpen({ reason: 'volé', description: 'x'.repeat(20) }).ok).toBe(false);
++    expect(validateOpen({ reason: 'non_recu', description: 'court' }).ok).toBe(false);
++    expect(validateOpen({ reason: 'non_recu', description: 'x'.repeat(2001) }).ok).toBe(false);
++    expect(validateOpen({ reason: 'non_recu', description: '  Le colis n’est jamais arrivé  ' })).toMatchObject({ ok: true, reason: 'non_recu', description: 'Le colis n’est jamais arrivé' });
++  });
++  it('sans motif (ancien client), repli sur « autre »', () => {
++    expect(validateOpen({})).toMatchObject({ ok: true, reason: 'autre' });
++    expect(validateOpen(undefined)).toMatchObject({ ok: true, reason: 'autre' });
++  });
++  it("n'accepte que nos propres images en pièce jointe", () => {
++    const prefix = 'https://x.supabase.co/storage/v1/object/public/product-images/disputes/';
++    expect(validateMessage({ body: 'ok', attachmentUrl: prefix + 'a.jpg' }, prefix).ok).toBe(true);
++    expect(validateMessage({ body: 'ok', attachmentUrl: 'https://evil.test/a.jpg' }, prefix).ok).toBe(false);
++    expect(validateMessage({ body: 'ok', attachmentUrl: 'javascript:alert(1)' }, prefix).ok).toBe(false);
++    expect(validateMessage({ body: '   ' }, prefix).ok).toBe(false);
++    expect(validateMessage({ body: 'x'.repeat(2001) }, prefix).ok).toBe(false);
++  });
++  const so = { order: { clientId: 10 }, store: { merchantId: 20 } };
++  it('seules les parties concernées (et les admins) ont un rôle dans le litige', () => {
++    expect(roleInDispute({ id: 10, role: 'client' }, so)).toBe('client');
++    expect(roleInDispute({ id: 20, role: 'marchand' }, so)).toBe('marchand');
++    expect(roleInDispute({ id: 1, role: 'admin' }, so)).toBe('admin');
++    expect(roleInDispute({ id: 11, role: 'client' }, so)).toBeNull();
++    expect(roleInDispute({ id: 21, role: 'marchand' }, so)).toBeNull();
++  });
++  it("on prévient les autres parties, jamais l'auteur", () => {
++    expect(recipientsOf('client', so)).toEqual({ userIds: [20], admins: true });
++    expect(recipientsOf('marchand', so)).toEqual({ userIds: [10], admins: true });
++    expect(recipientsOf('admin', so)).toEqual({ userIds: [10, 20], admins: false });
++  });
++});
++
++// ---- Routes réelles avec Prisma simulé ----
++const db = {
++  users: { 10: { tokenVersion: 0 }, 11: { tokenVersion: 0 }, 20: { tokenVersion: 0 }, 21: { tokenVersion: 0 }, 1: { tokenVersion: 0 } },
++  storeOrder: { id: 5, orderId: 3, subtotal: 15000, order: { id: 3, clientId: 10 }, store: { id: 1, name: 'Maré', merchantId: 20 },
++    dispute: { id: 9, reason: 'non_recu', description: 'Colis jamais arrivé', status: 'ouvert', adminNote: null, createdAt: new Date(), resolvedAt: null, messages: [] } },
++  created: [], notifications: [],
++};
++const fakePrisma = {
++  user: { findUnique: async ({ where }) => db.users[where.id] ? { ...db.users[where.id], isActive: true } : null, findMany: async () => [{ id: 1 }] },
++  storeOrder: {
++    findUnique: async ({ where }) => (where.id === 5 ? db.storeOrder : null),
++    findMany: async ({ where }) => {
++      const so = db.storeOrder;
++      const ok = (where.order && where.order.clientId === so.order.clientId) || (where.store && where.store.merchantId === so.store.merchantId);
++      return ok ? [so] : [];
++    },
++  },
++  disputeMessage: { create: async ({ data }) => { const m = { id: db.created.length + 1, ...data, createdAt: new Date(), author: { fullName: 'Quelqu’un' } }; db.created.push(m); db.storeOrder.dispute.messages.push(m); return m; } },
++  notification: { create: async ({ data }) => { db.notifications.push(data); return data; } },
++};
++let server, base, jwt;
++const tokenFor = (id, role) => jwt.sign({ id, role, tokenVersion: 0 }, 'test-secret');
++const call = (path, { token, method = 'GET', body } = {}) => fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
++
++beforeAll(async () => {
++  process.env.JWT_SECRET = 'test-secret'; process.env.NODE_ENV = 'test';
++  process.env.SUPABASE_URL = 'http://localhost:54321'; process.env.SUPABASE_SERVICE_KEY = 'k';
++  require.cache[require.resolve('@prisma/client')] = { id: 'x', filename: 'x', loaded: true, exports: { PrismaClient: class { constructor() { return fakePrisma; } }, Prisma: {} } };
++  jwt = require('jsonwebtoken');
++  const app = require('./app');
++  server = http.createServer(app);
++  await new Promise((r) => server.listen(0, r));
++  base = `http://127.0.0.1:${server.address().port}/api/disputes`;
++});
++afterAll(() => server && server.close());
++
++describe('routes /api/disputes', () => {
++  it('exigent une connexion', async () => {
++    expect((await call('/5')).status).toBe(401);
++    expect((await call('/5/messages', { method: 'POST', body: { body: 'salut' } })).status).toBe(401);
++  });
++  it('un tiers ne voit même pas que le litige existe (404)', async () => {
++    expect((await call('/5', { token: tokenFor(11, 'client') })).status).toBe(404);
++    expect((await call('/5', { token: tokenFor(21, 'marchand') })).status).toBe(404);
++    expect((await call('/5/messages', { token: tokenFor(11, 'client'), method: 'POST', body: { body: 'intrus' } })).status).toBe(404);
++  });
++  it('le client, le marchand et l’admin lisent le litige', async () => {
++    for (const [id, role] of [[10, 'client'], [20, 'marchand'], [1, 'admin']]) {
++      const r = await call('/5', { token: tokenFor(id, role) });
++      expect(r.status).toBe(200);
++      const j = await r.json();
++      expect(j).toMatchObject({ viewerRole: role, reasonLabel: 'Colis non reçu', amount: 15000 });
++    }
++  });
++  it('un message est enregistré avec le bon rôle et prévient les autres parties', async () => {
++    const r = await call('/5/messages', { token: tokenFor(20, 'marchand'), method: 'POST', body: { body: 'Voici ma preuve d’envoi' } });
++    expect(r.status).toBe(201);
++    expect(db.created.at(-1)).toMatchObject({ authorId: 20, authorRole: 'marchand', disputeId: 9 });
++    const targets = db.notifications.map((n) => n.userId).sort();
++    expect(targets).toContain(10); // le client est prévenu
++    expect(targets).toContain(1);  // l'admin aussi
++    expect(targets).not.toContain(20); // pas l'auteur
++  });
++  it('refuse une pièce jointe venant d’ailleurs et un message vide', async () => {
++    expect((await call('/5/messages', { token: tokenFor(10, 'client'), method: 'POST', body: { body: 'x', attachmentUrl: 'https://evil.test/a.jpg' } })).status).toBe(400);
++    expect((await call('/5/messages', { token: tokenFor(10, 'client'), method: 'POST', body: { body: '  ' } })).status).toBe(400);
++  });
++  it('un litige résolu n’accepte plus de messages', async () => {
++    db.storeOrder.dispute.status = 'resolu_client';
++    expect((await call('/5/messages', { token: tokenFor(10, 'client'), method: 'POST', body: { body: 'encore' } })).status).toBe(400);
++    db.storeOrder.dispute.status = 'ouvert';
++  });
++  it('la liste est limitée à mes propres litiges', async () => {
++    expect((await (await call('/', { token: tokenFor(10, 'client') })).json())).toHaveLength(1);
++    expect((await (await call('/', { token: tokenFor(11, 'client') })).json())).toHaveLength(0);
++    expect((await (await call('/', { token: tokenFor(20, 'marchand') })).json())).toHaveLength(1);
++    expect((await call('/', { token: tokenFor(1, 'admin') })).status).toBe(403);
++  });
++});
+diff --git a/apps/api/src/lib/disputes.js b/apps/api/src/lib/disputes.js
+new file mode 100644
+index 0000000..c92e3ed
+--- /dev/null
++++ b/apps/api/src/lib/disputes.js
+@@ -0,0 +1,59 @@
++// Règles des litiges — fonctions pures (pas d'accès base), faciles à tester.
++
++const REASONS = {
++  non_recu: 'Colis non reçu',
++  non_conforme: 'Produit non conforme à la description',
++  endommage: 'Produit endommagé',
++  autre: 'Autre problème',
++};
++const MAX_BODY = 2000;
++
++// Ouverture d'un litige. Sans motif (anciens clients encore en cache) : motif « autre ».
++function validateOpen({ reason, description } = {}) {
++  if (reason === undefined || reason === null || reason === '') {
++    return { ok: true, reason: 'autre', description: 'Litige ouvert sans précision.' };
++  }
++  if (!Object.prototype.hasOwnProperty.call(REASONS, reason)) {
++    return { ok: false, error: 'Motif de litige invalide' };
++  }
++  const text = String(description ?? '').trim();
++  if (text.length < 10) return { ok: false, error: 'Décrivez le problème en quelques mots (10 caractères minimum)' };
++  if (text.length > MAX_BODY) return { ok: false, error: `Description trop longue (${MAX_BODY} caractères maximum)` };
++  return { ok: true, reason, description: text };
++}
++
++function validateMessage({ body, attachmentUrl } = {}, allowedUrlPrefix) {
++  const text = String(body ?? '').trim();
++  if (!text && !attachmentUrl) return { ok: false, error: 'Écrivez un message ou joignez une photo' };
++  if (text.length > MAX_BODY) return { ok: false, error: `Message trop long (${MAX_BODY} caractères maximum)` };
++  let url = null;
++  if (attachmentUrl) {
++    // Seules nos propres images (bucket Supabase public) sont acceptées : jamais une URL libre.
++    if (typeof attachmentUrl !== 'string' || !allowedUrlPrefix || !attachmentUrl.startsWith(allowedUrlPrefix) || attachmentUrl.length > 500) {
++      return { ok: false, error: 'Pièce jointe invalide' };
++    }
++    url = attachmentUrl;
++  }
++  return { ok: true, body: text, attachmentUrl: url };
++}
++
++// Rôle de l'utilisateur DANS ce litige : client de la commande, marchand de la boutique, ou admin.
++// Renvoie null si la personne n'est pas concernée (elle ne doit alors rien voir ni écrire).
++function roleInDispute(user, storeOrder) {
++  if (!user || !storeOrder) return null;
++  if (user.role === 'admin') return 'admin';
++  if (storeOrder.order && storeOrder.order.clientId === user.id) return 'client';
++  if (storeOrder.store && storeOrder.store.merchantId === user.id) return 'marchand';
++  return null;
++}
++
++// Qui prévenir quand quelqu'un écrit : les autres parties (jamais l'auteur).
++// `admins` vaut true quand les administrateurs doivent aussi être notifiés.
++function recipientsOf(authorRole, storeOrder) {
++  const userIds = [];
++  if (authorRole !== 'client' && storeOrder.order) userIds.push(storeOrder.order.clientId);
++  if (authorRole !== 'marchand' && storeOrder.store) userIds.push(storeOrder.store.merchantId);
++  return { userIds, admins: authorRole !== 'admin' };
++}
++
++module.exports = { REASONS, MAX_BODY, validateOpen, validateMessage, roleInDispute, recipientsOf };
+diff --git a/apps/api/src/modules/admin/admin.routes.js b/apps/api/src/modules/admin/admin.routes.js
+index 27f5634..01ae0b9 100644
+--- a/apps/api/src/modules/admin/admin.routes.js
++++ b/apps/api/src/modules/admin/admin.routes.js
+@@ -284,7 +284,8 @@ router.post('/refunds/:storeOrderId', async (req, res) => {
+ const disputeInclude = {
+   store: { select: { name: true, subdomain: true } },
+   order: { include: { client: { select: { fullName: true, email: true, phone: true } } } },
+-  items: { include: { product: { select: { name: true } } } }
++  items: { include: { product: { select: { name: true } } } },
++  dispute: { include: { messages: { include: { author: { select: { fullName: true } } }, orderBy: { createdAt: 'asc' } } } }
+ };
+ 
+ router.get('/disputes', async (req, res) => {
+@@ -313,6 +314,8 @@ router.patch('/disputes/:id/resolve', async (req, res) => {
+     if (!['libere', 'rembourse'].includes(resolution)) {
+       return sendError(res, 400, 'resolution doit valoir "libere" ou "rembourse"');
+     }
++    // Motif de la décision (facultatif) : visible par le client et le marchand.
++    const note = String((req.body || {}).note || '').trim().slice(0, 1000) || null;
+     const id = Number(req.params.id);
+ 
+     const storeOrder = await prisma.storeOrder.findUnique({
+@@ -330,21 +333,26 @@ router.patch('/disputes/:id/resolve', async (req, res) => {
+     });
+     if (count === 0) return sendError(res, 409, 'Ce litige vient déjà d\'être tranché');
+ 
++    await prisma.dispute.updateMany({
++      where: { storeOrderId: id },
++      data: { status: resolution === 'libere' ? 'resolu_marchand' : 'resolu_client', adminNote: note, resolvedById: req.user.id, resolvedAt: new Date() }
++    });
++
+     await logAdminAction(req.user.id, 'litige_tranche', 'store_order', id, {
+-      resolution, amount: Number(storeOrder.subtotal), store: storeOrder.store.name
++      resolution, amount: Number(storeOrder.subtotal), store: storeOrder.store.name, note
+     });
+ 
+     if (resolution === 'libere') {
+       await notify(storeOrder.store.merchantId, {
+         type: 'litige',
+         title: 'Litige résolu en votre faveur',
+-        body: `Le litige sur la commande #${storeOrder.id} a été résolu : le versement va être déclenché.`
++        body: `Le litige sur la commande #${storeOrder.id} a été résolu : le versement va être déclenché.${note ? ' Motif : ' + note : ''}`
+       });
+     } else {
+       await notify(storeOrder.order.clientId, {
+         type: 'litige',
+         title: 'Litige résolu — remboursement',
+-        body: `Le litige sur votre commande a été résolu en votre faveur. Le remboursement va être traité.`
++        body: `Le litige sur votre commande a été résolu en votre faveur. Le remboursement va être traité.${note ? ' Motif : ' + note : ''}`
+       });
+     }
+ 
+diff --git a/apps/api/src/modules/disputes/disputes.routes.js b/apps/api/src/modules/disputes/disputes.routes.js
+new file mode 100644
+index 0000000..06f3f37
+--- /dev/null
++++ b/apps/api/src/modules/disputes/disputes.routes.js
+@@ -0,0 +1,150 @@
++const express = require('express');
++const crypto = require('crypto');
++const multer = require('multer');
++const router = express.Router();
++const prisma = require('../../lib/prisma');
++const supabase = require('../../lib/supabase');
++const requireAuth = require('../../middleware/auth');
++const rateLimit = require('../../middleware/rateLimit');
++const { sendError } = require('../../lib/http');
++const { notify, notifyAdmins } = require('../../lib/notify');
++const { sniffImageType } = require('../../lib/validators');
++const { validateMessage, roleInDispute, recipientsOf, REASONS } = require('../../lib/disputes');
++
++const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
++const messageLimiter = rateLimit({ windowMs: 10 * 60 * 1000, max: 40, message: 'Trop de messages, patientez un instant' });
++const BUCKET = 'product-images';
++
++// Préfixe des URL publiques de notre bucket : les seules pièces jointes acceptées.
++const attachmentPrefix = () => `${String(process.env.SUPABASE_URL || '').replace(/\/+$/, '')}/storage/v1/object/public/${BUCKET}/disputes/`;
++
++const messageInclude = { author: { select: { fullName: true } } };
++const contextInclude = {
++  order: { select: { id: true, clientId: true } },
++  store: { select: { id: true, name: true, merchantId: true } },
++  dispute: { include: { messages: { include: messageInclude, orderBy: { createdAt: 'asc' } } } },
++};
++
++function present(storeOrder, role) {
++  const d = storeOrder.dispute;
++  return {
++    storeOrderId: storeOrder.id,
++    orderId: storeOrder.orderId,
++    store: storeOrder.store ? { id: storeOrder.store.id, name: storeOrder.store.name } : null,
++    amount: Number(storeOrder.subtotal),
++    viewerRole: role,
++    reason: d.reason,
++    reasonLabel: REASONS[d.reason] || d.reason,
++    description: d.description,
++    status: d.status,
++    adminNote: d.adminNote,
++    createdAt: d.createdAt,
++    resolvedAt: d.resolvedAt,
++    messages: d.messages.map((m) => ({
++      id: m.id, authorRole: m.authorRole, authorName: m.author?.fullName || '', body: m.body,
++      attachmentUrl: m.attachmentUrl, createdAt: m.createdAt,
++    })),
++  };
++}
++
++async function loadForUser(req, storeOrderId) {
++  const so = await prisma.storeOrder.findUnique({ where: { id: storeOrderId }, include: contextInclude });
++  if (!so || !so.dispute) return { status: 404, error: 'Litige introuvable' };
++  const role = roleInDispute(req.user, so);
++  // 404 (et non 403) pour ne pas révéler l'existence d'un litige à un tiers.
++  if (!role) return { status: 404, error: 'Litige introuvable' };
++  return { so, role };
++}
++
++// GET /api/disputes — mes litiges (client : ceux de mes commandes ; marchand : ceux de ma boutique)
++router.get('/', requireAuth, async (req, res) => {
++  try {
++    if (req.user.role !== 'client' && req.user.role !== 'marchand') return sendError(res, 403, 'Accès refusé');
++    const where = req.user.role === 'client'
++      ? { dispute: { isNot: null }, order: { clientId: req.user.id } }
++      : { dispute: { isNot: null }, store: { merchantId: req.user.id } };
++    const list = await prisma.storeOrder.findMany({
++      where, include: contextInclude, orderBy: { createdAt: 'desc' }, take: 100,
++    });
++    res.json(list.map((so) => present(so, req.user.role)));
++  } catch (err) {
++    console.error(err);
++    sendError(res, 500, 'Erreur serveur');
++  }
++});
++
++// GET /api/disputes/by-order/:orderId — les litiges d'une de MES commandes (page de suivi du client)
++router.get('/by-order/:orderId', requireAuth, async (req, res) => {
++  try {
++    const list = await prisma.storeOrder.findMany({
++      where: { orderId: Number(req.params.orderId), dispute: { isNot: null }, order: { clientId: req.user.id } },
++      include: contextInclude, orderBy: { id: 'asc' },
++    });
++    res.json(list.map((so) => present(so, 'client')));
++  } catch (err) {
++    console.error(err);
++    sendError(res, 500, 'Erreur serveur');
++  }
++});
++
++// POST /api/disputes/upload — photo (preuve) : JPEG, PNG ou WebP réels uniquement
++router.post('/upload', requireAuth, messageLimiter, upload.single('image'), async (req, res) => {
++  try {
++    if (!req.file) return sendError(res, 400, 'Aucun fichier envoyé');
++    const type = sniffImageType(req.file.buffer);
++    if (!type) return sendError(res, 400, 'Format non accepté : envoyez une image JPEG, PNG ou WebP');
++    const name = `disputes/${req.user.id}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${type.ext}`;
++    const { error } = await supabase.storage.from(BUCKET).upload(name, req.file.buffer, { contentType: type.mime });
++    if (error) throw error;
++    const { data } = supabase.storage.from(BUCKET).getPublicUrl(name);
++    res.json({ url: data.publicUrl });
++  } catch (err) {
++    console.error(err);
++    sendError(res, 500, "Échec de l'envoi de l'image");
++  }
++});
++
++// GET /api/disputes/:storeOrderId — un litige et ses messages (parties concernées + admin)
++router.get('/:storeOrderId', requireAuth, async (req, res) => {
++  try {
++    const found = await loadForUser(req, Number(req.params.storeOrderId));
++    if (found.error) return sendError(res, found.status, found.error);
++    res.json(present(found.so, found.role));
++  } catch (err) {
++    console.error(err);
++    sendError(res, 500, 'Erreur serveur');
++  }
++});
++
++// POST /api/disputes/:storeOrderId/messages  { body, attachmentUrl? }
++router.post('/:storeOrderId/messages', requireAuth, messageLimiter, async (req, res) => {
++  try {
++    const found = await loadForUser(req, Number(req.params.storeOrderId));
++    if (found.error) return sendError(res, found.status, found.error);
++    const { so, role } = found;
++    if (so.dispute.status !== 'ouvert') return sendError(res, 400, 'Ce litige est clos : il n\'accepte plus de messages');
++
++    const check = validateMessage(req.body, attachmentPrefix());
++    if (!check.ok) return sendError(res, 400, check.error);
++
++    const message = await prisma.disputeMessage.create({
++      data: { disputeId: so.dispute.id, authorId: req.user.id, authorRole: role, body: check.body, attachmentUrl: check.attachmentUrl },
++      include: messageInclude,
++    });
++
++    const to = recipientsOf(role, so);
++    const note = { type: 'litige', title: 'Nouveau message sur un litige', body: `Commande #${so.orderId} — « ${so.store?.name} »`, link: '/disputes' };
++    await Promise.all(to.userIds.map((id) => notify(id, { ...note, link: id === so.order.clientId ? `/commande?id=${so.orderId}` : '/litiges' })));
++    if (to.admins) await notifyAdmins(note);
++
++    res.status(201).json({
++      id: message.id, authorRole: role, authorName: message.author?.fullName || '', body: message.body,
++      attachmentUrl: message.attachmentUrl, createdAt: message.createdAt,
++    });
++  } catch (err) {
++    console.error(err);
++    sendError(res, 500, 'Erreur serveur');
++  }
++});
++
++module.exports = router;
+diff --git a/apps/api/src/modules/orders/orders.routes.js b/apps/api/src/modules/orders/orders.routes.js
+index a4d9a73..4610a73 100644
+--- a/apps/api/src/modules/orders/orders.routes.js
++++ b/apps/api/src/modules/orders/orders.routes.js
+@@ -12,6 +12,7 @@ const MAX_QTY_PER_ITEM = 100;
+ const MAX_DELIVERY_CODE_ATTEMPTS = 5;
+ 
+ const { releaseEscrowForStoreOrder } = require('../../lib/escrow');
++const { validateOpen } = require('../../lib/disputes');
+ 
+ const storeOrderFull = {
+   store: { select: { name: true, subdomain: true } },
+@@ -496,6 +497,9 @@ router.post('/:id/confirm-with-code', requireAuth, async (req, res) => {
+ // déjà libérée, voire déjà versée au marchand, ou jamais payée.
+ router.post('/:id/dispute', requireAuth, async (req, res) => {
+   try {
++    // Corps : { reason, description }. Sans motif (anciens clients en cache) : motif « autre ».
++    const opened = validateOpen(req.body || {});
++    if (!opened.ok) return sendError(res, 400, opened.error);
+     const order = await prisma.order.findUnique({
+       where: { id: Number(req.params.id) },
+       include: { storeOrders: { include: { store: { select: { name: true } } } } }
+@@ -522,6 +526,12 @@ router.post('/:id/dispute', requireAuth, async (req, res) => {
+       data: { status: 'litige' }
+     });
+ 
++    // Fiche de litige (motif + description) : une par sous-commande, jamais en double.
++    await prisma.dispute.createMany({
++      data: eligible.map(so => ({ storeOrderId: so.id, openedById: req.user.id, reason: opened.reason, description: opened.description })),
++      skipDuplicates: true
++    });
++
+     for (const so of eligible) {
+       await notifyAdmins({
+         type: 'litige',
+@@ -530,6 +540,14 @@ router.post('/:id/dispute', requireAuth, async (req, res) => {
+         link: `/disputes`
+       });
+     }
++    // Le marchand est prévenu aussi : il peut répondre et fournir ses preuves.
++    const merchants = await prisma.store.findMany({ where: { id: { in: eligible.map(so => so.storeId) } }, select: { merchantId: true } });
++    await Promise.all(merchants.map(m => notify(m.merchantId, {
++      type: 'litige',
++      title: 'Un client a ouvert un litige',
++      body: `Commande #${order.id} : répondez depuis « Litiges » pour fournir votre version.`,
++      link: '/litiges'
++    })));
+ 
+     res.json({ ok: true, disputeCount: updated.count });
+   } catch (err) {
+diff --git a/apps/merchant/dispute-thread.js b/apps/merchant/dispute-thread.js
+new file mode 100644
+index 0000000..eba0e10
+--- /dev/null
++++ b/apps/merchant/dispute-thread.js
+@@ -0,0 +1,83 @@
++/**
++ * Fil de discussion d'un litige — partagé par le site client et l'espace marchand.
++ * Source unique : packages/shared/dispute-thread.js  →  copié par `npm run sync:shared`.
++ *
++ *   DisputeThread.render(element, dispute, {
++ *     send(body, attachmentUrl)  → Promise   envoie un message
++ *     upload(file)               → Promise<string>   envoie une photo, renvoie son URL
++ *     reload()                   → Promise   recharge le litige puis rappelle render()
++ *   })
++ * `dispute` : objet renvoyé par GET /api/disputes/... (voir apps/api/src/modules/disputes).
++ */
++(function (global) {
++  "use strict";
++  var esc = function (s) {
++    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
++      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
++    });
++  };
++  var ROLE = { client: "Client", marchand: "Marchand", admin: "Équipe Shopika" };
++  var STATUS = { ouvert: "Litige en cours", resolu_marchand: "Tranché en faveur du marchand", resolu_client: "Tranché en faveur du client" };
++  var money = function (n) { return Math.round(Number(n) || 0).toLocaleString("fr-FR") + " FCFA"; };
++  var when = function (d) { return new Date(d).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); };
++  var safeUrl = function (u) { return /^https?:\/\//i.test(u || "") ? u : ""; };
++
++  function messageHtml(m, viewerRole) {
++    var mine = m.authorRole === viewerRole;
++    var img = safeUrl(m.attachmentUrl);
++    return '<div class="dsp-msg ' + (mine ? "mine" : "theirs") + " role-" + esc(m.authorRole) + '">' +
++      '<div class="dsp-who">' + esc(ROLE[m.authorRole] || m.authorRole) + (m.authorName && m.authorRole !== "admin" ? " · " + esc(m.authorName) : "") + " · " + when(m.createdAt) + "</div>" +
++      (m.body ? '<div class="dsp-body">' + esc(m.body) + "</div>" : "") +
++      (img ? '<a href="' + esc(img) + '" target="_blank" rel="noopener"><img class="dsp-img" src="' + esc(img) + '" alt="Pièce jointe" loading="lazy"></a>' : "") +
++      "</div>";
++  }
++
++  function render(el, d, api) {
++    var open = d.status === "ouvert";
++    el.innerHTML =
++      '<div class="dsp">' +
++        '<div class="dsp-head"><div><div class="dsp-title">' + esc(d.reasonLabel) + "</div>" +
++        '<div class="dsp-sub">Commande #' + esc(d.orderId) + (d.store ? " · " + esc(d.store.name) : "") + " · " + money(d.amount) + "</div></div>" +
++        '<span class="dsp-badge ' + (open ? "open" : "closed") + '">' + esc(STATUS[d.status] || d.status) + "</span></div>" +
++        '<div class="dsp-desc">' + esc(d.description) + "</div>" +
++        (d.adminNote ? '<div class="dsp-decision"><strong>Décision de Shopika :</strong> ' + esc(d.adminNote) + "</div>" : "") +
++        '<div class="dsp-msgs" id="dspMsgs">' + (d.messages.length ? d.messages.map(function (m) { return messageHtml(m, d.viewerRole); }).join("") : '<p class="dsp-empty">Aucun message pour l’instant.</p>') + "</div>" +
++        (open
++          ? '<form class="dsp-form"><textarea maxlength="2000" rows="2" placeholder="Votre message…" aria-label="Votre message"></textarea>' +
++            '<div class="dsp-actions"><label class="dsp-attach">📎 Photo<input type="file" accept="image/jpeg,image/png,image/webp" hidden></label>' +
++            '<span class="dsp-file"></span><span class="dsp-error" role="alert"></span><button type="submit" class="dsp-send">Envoyer</button></div></form>'
++          : "") +
++      "</div>";
++
++    var box = el.querySelector("#dspMsgs");
++    if (box) box.scrollTop = box.scrollHeight;
++    var form = el.querySelector(".dsp-form");
++    if (!form) return;
++    var input = form.querySelector('input[type="file"]');
++    var fileLabel = form.querySelector(".dsp-file");
++    var errBox = form.querySelector(".dsp-error");
++    input.addEventListener("change", function () {
++      var f = input.files[0];
++      if (f && f.size > 5 * 1024 * 1024) { errBox.textContent = "Photo trop lourde (5 Mo maximum)."; input.value = ""; fileLabel.textContent = ""; return; }
++      errBox.textContent = "";
++      fileLabel.textContent = f ? f.name : "";
++    });
++    form.addEventListener("submit", function (e) {
++      e.preventDefault();
++      var text = form.querySelector("textarea").value.trim();
++      var file = input.files[0];
++      if (!text && !file) { errBox.textContent = "Écrivez un message ou joignez une photo."; return; }
++      var btn = form.querySelector(".dsp-send");
++      btn.disabled = true; btn.textContent = "Envoi…"; errBox.textContent = "";
++      Promise.resolve(file ? api.upload(file) : null)
++        .then(function (url) { return api.send(text, url); })
++        .then(function () { return api.reload(); })
++        .catch(function (err) {
++          errBox.textContent = (err && err.message) || "Envoi impossible, réessayez.";
++          btn.disabled = false; btn.textContent = "Envoyer";
++        });
++    });
++  }
++
++  global.DisputeThread = { render: render, STATUS: STATUS, ROLE: ROLE };
++})(window);
+diff --git a/apps/merchant/dispute.css b/apps/merchant/dispute.css
+new file mode 100644
+index 0000000..5b63e61
+--- /dev/null
++++ b/apps/merchant/dispute.css
+@@ -0,0 +1,27 @@
++/* Fil de litige — partagé client + marchand. Source : packages/shared/dispute.css */
++.dsp { display: grid; gap: 12px; }
++.dsp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
++.dsp-title { font-weight: 700; font-size: 16px; }
++.dsp-sub { font-size: 12.5px; color: var(--color-gray, var(--text-secondary, #6b6e80)); margin-top: 2px; }
++.dsp-badge { font-size: 12px; font-weight: 700; padding: 5px 11px; border-radius: 999px; white-space: nowrap; }
++.dsp-badge.open { background: rgba(250, 23, 87, .12); color: #d6224a; }
++.dsp-badge.closed { background: rgba(18, 135, 90, .13); color: #12875a; }
++.dsp-desc { padding: 12px 14px; border-radius: 12px; background: rgba(127, 127, 150, .1); font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
++.dsp-decision { padding: 12px 14px; border-radius: 12px; background: rgba(18, 135, 90, .1); font-size: 14px; line-height: 1.55; }
++.dsp-msgs { display: grid; gap: 10px; max-height: 360px; overflow-y: auto; padding: 4px 2px; }
++.dsp-empty { text-align: center; font-size: 13px; color: var(--color-gray, var(--text-muted, #8a8da0)); padding: 14px 0; }
++.dsp-msg { max-width: 86%; padding: 10px 13px; border-radius: 14px; background: rgba(127, 127, 150, .12); }
++.dsp-msg.mine { justify-self: end; background: rgba(250, 23, 87, .12); }
++.dsp-msg.role-admin { background: rgba(18, 135, 90, .13); }
++.dsp-who { font-size: 11.5px; font-weight: 600; opacity: .7; margin-bottom: 3px; }
++.dsp-body { font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
++.dsp-img { display: block; max-width: 220px; max-height: 180px; border-radius: 10px; margin-top: 8px; object-fit: cover; }
++.dsp-form { display: grid; gap: 8px; }
++.dsp-form textarea { width: 100%; resize: vertical; min-height: 64px; padding: 10px 12px; border-radius: 12px; border: 1.5px solid var(--color-line, var(--border-color, #ddd)); background: transparent; color: inherit; font: inherit; }
++.dsp-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
++.dsp-attach { cursor: pointer; font-size: 13px; font-weight: 600; padding: 7px 12px; border-radius: 999px; border: 1.5px solid var(--color-line, var(--border-color, #ddd)); }
++.dsp-file { font-size: 12px; opacity: .7; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.dsp-error { color: #d6224a; font-size: 12.5px; flex: 1; }
++.dsp-send { margin-left: auto; padding: 9px 20px; border: 0; border-radius: 999px; font-weight: 700; color: #fff; cursor: pointer; background: linear-gradient(135deg, #FA1757, #FC7914); }
++.dsp-send:disabled { opacity: .6; cursor: wait; }
++@media (prefers-reduced-motion: no-preference) { .dsp-msg { animation: mt-fade-in .25s ease both; } }
+diff --git a/apps/merchant/index.html b/apps/merchant/index.html
+index 0a04f41..3c82f8c 100644
+--- a/apps/merchant/index.html
++++ b/apps/merchant/index.html
+@@ -7,6 +7,7 @@
+     <link rel="icon" type="image/png" href="image/favicon.png">
+     <link rel="stylesheet" href="style.css">
+     <link rel="stylesheet" href="motion.css">
++    <link rel="stylesheet" href="dispute.css">
+     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+     <script src="update-manager.js" data-sw="sw.js" defer></script>
+ </head>
+@@ -70,6 +71,7 @@
+ 
+     <script src="config.js"></script>
+     <script src="motion.js"></script>
++    <script src="dispute-thread.js"></script>
+     <script src="views.js"></script>
+     <script src="router.js"></script>
+ </body>
+diff --git a/apps/merchant/router.js b/apps/merchant/router.js
+index 5fb2ca6..fb00c41 100644
+--- a/apps/merchant/router.js
++++ b/apps/merchant/router.js
+@@ -375,6 +375,7 @@ const menuLinks = [
+     { id: 'produits', label: 'Produits', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>' },
+     { id: 'categories', label: 'Catégories', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>' },
+     { id: 'commandes', label: 'Commandes', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path></svg>' },
++    { id: 'litiges', label: 'Litiges', icon: '<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z\"></path><line x1=\"12\" y1=\"9\" x2=\"12\" y2=\"13\"></line><line x1=\"12\" y1=\"17\" x2=\"12.01\" y2=\"17\"></line></svg>' },
+     { id: 'clients', label: 'Clients', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>' },
+     { id: 'finances', label: 'Finances', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line></svg>' },
+     { id: 'marketplace', label: 'Marketplace', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>' },
+@@ -414,6 +415,8 @@ function router(pageId) {
+     const render = (html) => {
+         if (currentRoute !== pageId) return; // vue périmée
+         appContent.innerHTML = html;
++        // Une vue peut demander du code à lancer une fois son HTML affiché (ex. fil de litige).
++        if (typeof window.postRender === 'function') { const fn = window.postRender; window.postRender = null; fn(); }
+         appContent.style.animation = 'none';
+         appContent.offsetHeight; 
+         appContent.style.animation = 'fadeIn 0.4s ease';
+diff --git a/apps/merchant/views.js b/apps/merchant/views.js
+index 38f9982..7466a6c 100644
+--- a/apps/merchant/views.js
++++ b/apps/merchant/views.js
+@@ -391,6 +391,46 @@ const Views = {
+         </div>`;
+     },
+ 
++    // ===== Litiges : le marchand répond au client et fournit ses preuves (photos) =====
++    litiges: async () => {
++        const res = await fetch(`${API_BASE}/disputes`, { headers: { Authorization: `Bearer ${authToken}` } });
++        if (!res.ok) return emptyCard('Litiges', 'Impossible de charger vos litiges pour le moment.');
++        const list = await res.json();
++        if (!list.length) return emptyCard('Litiges', "Aucun litige. Quand un client signale un problème sur une commande, vous le verrez ici et pourrez répondre avec vos preuves.");
++        const open = list.filter(d => d.status === 'ouvert').length;
++        const auth = { Authorization: `Bearer ${authToken}` };
++        window.postRender = () => {
++            list.forEach((d) => {
++                const el = document.querySelector(`[data-dsp="${d.storeOrderId}"]`);
++                if (!el || !window.DisputeThread) return;
++                const api = {
++                    send: async (body, url) => {
++                        const r = await fetch(`${API_BASE}/disputes/${d.storeOrderId}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth }, body: JSON.stringify({ body, attachmentUrl: url || undefined }) });
++                        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Envoi impossible');
++                    },
++                    upload: async (file) => {
++                        const form = new FormData(); form.append('image', file);
++                        const r = await fetch(`${API_BASE}/disputes/upload`, { method: 'POST', headers: auth, body: form });
++                        const j = await r.json().catch(() => ({}));
++                        if (!r.ok) throw new Error(j.error || 'Envoi de la photo impossible');
++                        return j.url;
++                    },
++                    reload: async () => {
++                        const r = await fetch(`${API_BASE}/disputes/${d.storeOrderId}`, { headers: auth });
++                        if (r.ok) DisputeThread.render(el, await r.json(), api);
++                    },
++                };
++                DisputeThread.render(el, d, api);
++            });
++        };
++        return `
++        <div class="card" style="margin-bottom:18px;">
++            <div class="table-title">${open ? `${open} litige(s) à traiter` : 'Tous vos litiges sont clos'}</div>
++            <p style="color:var(--text-secondary); font-size:13.5px; margin-top:6px;">Pendant un litige, l'argent de la commande reste bloqué. Répondez vite et joignez des preuves (photo du colis, preuve d'envoi) : l'équipe Shopika tranche en tenant compte des échanges.</p>
++        </div>
++        ${list.map(d => `<div class="card" style="margin-bottom:18px;"><div data-dsp="${d.storeOrderId}"></div></div>`).join('')}`;
++    },
++
+     // Visibilité réelle : bascule is_published de la boutique (avant, l'interrupteur n'était qu'un dessin).
+     marketplace: (merchant) => {
+         const on = merchant.isPublished !== false;
+diff --git a/apps/web/app/commande.html b/apps/web/app/commande.html
+index eac6cdd..bca7e99 100644
+--- a/apps/web/app/commande.html
++++ b/apps/web/app/commande.html
+@@ -11,9 +11,11 @@
+ <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+ <link rel="stylesheet" href="../css/globals.css">
+ <link rel="stylesheet" href="../css/motion.css">
++<link rel="stylesheet" href="../css/dispute.css">
+ <link rel="stylesheet" href="../css/app-shell.css">
+ <link rel="stylesheet" href="../css/app-pages.css">
+ <script src="../js/motion.js"></script>
++<script src="../js/dispute-thread.js"></script>
+ </head>
+ <body>
+ 
+@@ -108,10 +110,48 @@ async function renderOrder() {
+     actionsHtml = `<div class="actions">
+       <button class="btn-brand-sm" id="receivedBtn" data-i18n="orderReceivedBtn"></button>
+       <button class="btn-outline-sm" id="disputeBtn" data-i18n="orderDisputeBtn"></button>
++    </div>
++    <div id="disputeFormWrap" hidden class="dispute-form-wrap">
++      <form id="disputeForm" class="dispute-form">
++        <div style="font-weight:700; margin-bottom:10px;" data-i18n="disputeFormTitle"></div>
++        <label class="dispute-label" for="dReason" data-i18n="disputeReasonLabel"></label>
++        <select id="dReason" required>
++          <option value="non_recu" data-i18n="disputeReasonNonRecu"></option>
++          <option value="non_conforme" data-i18n="disputeReasonNonConforme"></option>
++          <option value="endommage" data-i18n="disputeReasonEndommage"></option>
++          <option value="autre" data-i18n="disputeReasonAutre"></option>
++        </select>
++        <label class="dispute-label" for="dDesc" data-i18n="disputeDescLabel"></label>
++        <textarea id="dDesc" rows="3" minlength="10" maxlength="2000" required></textarea>
++        <div class="dispute-error" id="dError" role="alert"></div>
++        <div class="actions" style="margin-top:12px;">
++          <button type="submit" class="btn-brand-sm" id="dSubmit" data-i18n="disputeSubmit"></button>
++          <button type="button" class="btn-outline-sm" id="dCancel" data-i18n="disputeCancel"></button>
++        </div>
++      </form>
+     </div>`;
+   } else if (order.status === "LIVREE") {
+     actionsHtml = `<div class="actions">
+       <button class="btn-outline-sm" id="disputeBtn" data-i18n="orderDisputeBtn"></button>
++    </div>
++    <div id="disputeFormWrap" hidden class="dispute-form-wrap">
++      <form id="disputeForm" class="dispute-form">
++        <div style="font-weight:700; margin-bottom:10px;" data-i18n="disputeFormTitle"></div>
++        <label class="dispute-label" for="dReason" data-i18n="disputeReasonLabel"></label>
++        <select id="dReason" required>
++          <option value="non_recu" data-i18n="disputeReasonNonRecu"></option>
++          <option value="non_conforme" data-i18n="disputeReasonNonConforme"></option>
++          <option value="endommage" data-i18n="disputeReasonEndommage"></option>
++          <option value="autre" data-i18n="disputeReasonAutre"></option>
++        </select>
++        <label class="dispute-label" for="dDesc" data-i18n="disputeDescLabel"></label>
++        <textarea id="dDesc" rows="3" minlength="10" maxlength="2000" required></textarea>
++        <div class="dispute-error" id="dError" role="alert"></div>
++        <div class="actions" style="margin-top:12px;">
++          <button type="submit" class="btn-brand-sm" id="dSubmit" data-i18n="disputeSubmit"></button>
++          <button type="button" class="btn-outline-sm" id="dCancel" data-i18n="disputeCancel"></button>
++        </div>
++      </form>
+     </div>`;
+   }
+ 
+@@ -134,6 +174,10 @@ async function renderOrder() {
+           <div class="tracking">${trackingHtml}</div>
+           ${actionsHtml}
+         </div>` : `<div class="card"><div style="color:var(--color-gray);">${order.status === "ANNULEE" ? "Cette commande a été annulée." : "Un litige est en cours de traitement."}</div></div>`}
++        <div class="card" id="disputeCard" hidden>
++          <div style="font-weight:700; margin-bottom:12px;" data-i18n="disputeCardTitle"></div>
++          <div id="disputeArea"></div>
++        </div>
+       </div>
+       <div>
+         <div class="card">
+@@ -170,19 +214,59 @@ async function renderOrder() {
+     }
+   });
+   const disputeBtn = document.getElementById("disputeBtn");
+-  if (disputeBtn) disputeBtn.addEventListener("click", async () => {
+-    disputeBtn.disabled = true;
+-    try {
+-      // Le paiement reste bloqué en séquestre tant que le litige n'est pas
+-      // arbitré par un administrateur.
+-      await Store.openDispute(order.id);
+-      allOrdersCache = null;
+-      await renderOrder();
+-    } catch (err) {
+-      alert(err.message);
+-      disputeBtn.disabled = false;
+-    }
++  const formWrap = document.getElementById("disputeFormWrap");
++  if (disputeBtn && formWrap) {
++    disputeBtn.addEventListener("click", () => { formWrap.hidden = !formWrap.hidden; if (!formWrap.hidden) document.getElementById("dDesc").focus(); });
++    document.getElementById("dCancel").addEventListener("click", () => { formWrap.hidden = true; });
++    document.getElementById("disputeForm").addEventListener("submit", async (e) => {
++      e.preventDefault();
++      const submit = document.getElementById("dSubmit"), errBox = document.getElementById("dError");
++      errBox.textContent = "";
++      submit.disabled = true;
++      try {
++        // Le paiement reste bloqué en séquestre tant que le litige n'est pas arbitré par un administrateur.
++        await Store.openDispute(order.id, { reason: document.getElementById("dReason").value, description: document.getElementById("dDesc").value.trim() });
++        allOrdersCache = null;
++        await renderOrder();
++      } catch (err) {
++        errBox.textContent = err.message;
++        submit.disabled = false;
++      }
++    });
++  }
++  loadDisputes(order.id);
++}
++
++// Fil(s) de litige de la commande : motif, description, messages, photos, décision de Shopika.
++let disputeTimer = null;
++async function loadDisputes(orderId) {
++  clearTimeout(disputeTimer);
++  const card = document.getElementById("disputeCard");
++  const area = document.getElementById("disputeArea");
++  if (!card || !window.DisputeThread) return;
++  let list = [];
++  try { list = await Store.getOrderDisputes(orderId); } catch { return; }
++  if (!list.length) { card.hidden = true; return; }
++  card.hidden = false;
++  area.innerHTML = list.map((d) => `<div class="dsp-wrap" data-so="${d.storeOrderId}"></div>`).join("");
++  list.forEach((d) => {
++    const el = area.querySelector(`[data-so="${d.storeOrderId}"]`);
++    const api = {
++      send: (body, url) => Store.sendDisputeMessage(d.storeOrderId, body, url),
++      upload: (file) => Store.uploadDisputeImage(file),
++      reload: async () => { const fresh = (await Store.getOrderDisputes(orderId)).find((x) => x.storeOrderId === d.storeOrderId); if (fresh) DisputeThread.render(el, fresh, api); },
++    };
++    DisputeThread.render(el, d, api);
+   });
++  // Pendant qu'un litige est ouvert, on rafraîchit les réponses toutes les 30 s,
++  // sauf si la personne est en train d'écrire (son texte ne doit jamais disparaître).
++  if (list.some((d) => d.status === "ouvert")) {
++    const tick = () => {
++      if (area.contains(document.activeElement)) disputeTimer = setTimeout(tick, 10000);
++      else loadDisputes(orderId);
++    };
++    disputeTimer = setTimeout(tick, 30000);
++  }
+ }
+ 
+ if (user) renderOrder();
+diff --git a/apps/web/css/app-pages.css b/apps/web/css/app-pages.css
+index 78e9540..ac9f2d1 100644
+--- a/apps/web/css/app-pages.css
++++ b/apps/web/css/app-pages.css
+@@ -176,3 +176,9 @@
+   .order-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+ }
+ @keyframes mt-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
++
++/* ===== Ouverture d'un litige ===== */
++.dispute-form-wrap { margin-top: 16px; padding-top: 16px; border-top: 1px dashed var(--color-line); }
++.dispute-label { display: block; font-size: 12.5px; font-weight: 600; color: var(--color-gray); margin: 10px 0 6px; }
++.dispute-form select, .dispute-form textarea { width: 100%; padding: 11px 13px; border-radius: 12px; border: 1.5px solid var(--color-line); background: transparent; color: inherit; font: inherit; }
++.dispute-error { color: #d6224a; font-size: 13px; margin-top: 8px; min-height: 1em; }
+diff --git a/apps/web/css/dispute.css b/apps/web/css/dispute.css
+new file mode 100644
+index 0000000..5b63e61
+--- /dev/null
++++ b/apps/web/css/dispute.css
+@@ -0,0 +1,27 @@
++/* Fil de litige — partagé client + marchand. Source : packages/shared/dispute.css */
++.dsp { display: grid; gap: 12px; }
++.dsp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
++.dsp-title { font-weight: 700; font-size: 16px; }
++.dsp-sub { font-size: 12.5px; color: var(--color-gray, var(--text-secondary, #6b6e80)); margin-top: 2px; }
++.dsp-badge { font-size: 12px; font-weight: 700; padding: 5px 11px; border-radius: 999px; white-space: nowrap; }
++.dsp-badge.open { background: rgba(250, 23, 87, .12); color: #d6224a; }
++.dsp-badge.closed { background: rgba(18, 135, 90, .13); color: #12875a; }
++.dsp-desc { padding: 12px 14px; border-radius: 12px; background: rgba(127, 127, 150, .1); font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
++.dsp-decision { padding: 12px 14px; border-radius: 12px; background: rgba(18, 135, 90, .1); font-size: 14px; line-height: 1.55; }
++.dsp-msgs { display: grid; gap: 10px; max-height: 360px; overflow-y: auto; padding: 4px 2px; }
++.dsp-empty { text-align: center; font-size: 13px; color: var(--color-gray, var(--text-muted, #8a8da0)); padding: 14px 0; }
++.dsp-msg { max-width: 86%; padding: 10px 13px; border-radius: 14px; background: rgba(127, 127, 150, .12); }
++.dsp-msg.mine { justify-self: end; background: rgba(250, 23, 87, .12); }
++.dsp-msg.role-admin { background: rgba(18, 135, 90, .13); }
++.dsp-who { font-size: 11.5px; font-weight: 600; opacity: .7; margin-bottom: 3px; }
++.dsp-body { font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
++.dsp-img { display: block; max-width: 220px; max-height: 180px; border-radius: 10px; margin-top: 8px; object-fit: cover; }
++.dsp-form { display: grid; gap: 8px; }
++.dsp-form textarea { width: 100%; resize: vertical; min-height: 64px; padding: 10px 12px; border-radius: 12px; border: 1.5px solid var(--color-line, var(--border-color, #ddd)); background: transparent; color: inherit; font: inherit; }
++.dsp-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
++.dsp-attach { cursor: pointer; font-size: 13px; font-weight: 600; padding: 7px 12px; border-radius: 999px; border: 1.5px solid var(--color-line, var(--border-color, #ddd)); }
++.dsp-file { font-size: 12px; opacity: .7; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.dsp-error { color: #d6224a; font-size: 12.5px; flex: 1; }
++.dsp-send { margin-left: auto; padding: 9px 20px; border: 0; border-radius: 999px; font-weight: 700; color: #fff; cursor: pointer; background: linear-gradient(135deg, #FA1757, #FC7914); }
++.dsp-send:disabled { opacity: .6; cursor: wait; }
++@media (prefers-reduced-motion: no-preference) { .dsp-msg { animation: mt-fade-in .25s ease both; } }
+diff --git a/apps/web/js/dispute-thread.js b/apps/web/js/dispute-thread.js
+new file mode 100644
+index 0000000..eba0e10
+--- /dev/null
++++ b/apps/web/js/dispute-thread.js
+@@ -0,0 +1,83 @@
++/**
++ * Fil de discussion d'un litige — partagé par le site client et l'espace marchand.
++ * Source unique : packages/shared/dispute-thread.js  →  copié par `npm run sync:shared`.
++ *
++ *   DisputeThread.render(element, dispute, {
++ *     send(body, attachmentUrl)  → Promise   envoie un message
++ *     upload(file)               → Promise<string>   envoie une photo, renvoie son URL
++ *     reload()                   → Promise   recharge le litige puis rappelle render()
++ *   })
++ * `dispute` : objet renvoyé par GET /api/disputes/... (voir apps/api/src/modules/disputes).
++ */
++(function (global) {
++  "use strict";
++  var esc = function (s) {
++    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
++      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
++    });
++  };
++  var ROLE = { client: "Client", marchand: "Marchand", admin: "Équipe Shopika" };
++  var STATUS = { ouvert: "Litige en cours", resolu_marchand: "Tranché en faveur du marchand", resolu_client: "Tranché en faveur du client" };
++  var money = function (n) { return Math.round(Number(n) || 0).toLocaleString("fr-FR") + " FCFA"; };
++  var when = function (d) { return new Date(d).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); };
++  var safeUrl = function (u) { return /^https?:\/\//i.test(u || "") ? u : ""; };
++
++  function messageHtml(m, viewerRole) {
++    var mine = m.authorRole === viewerRole;
++    var img = safeUrl(m.attachmentUrl);
++    return '<div class="dsp-msg ' + (mine ? "mine" : "theirs") + " role-" + esc(m.authorRole) + '">' +
++      '<div class="dsp-who">' + esc(ROLE[m.authorRole] || m.authorRole) + (m.authorName && m.authorRole !== "admin" ? " · " + esc(m.authorName) : "") + " · " + when(m.createdAt) + "</div>" +
++      (m.body ? '<div class="dsp-body">' + esc(m.body) + "</div>" : "") +
++      (img ? '<a href="' + esc(img) + '" target="_blank" rel="noopener"><img class="dsp-img" src="' + esc(img) + '" alt="Pièce jointe" loading="lazy"></a>' : "") +
++      "</div>";
++  }
++
++  function render(el, d, api) {
++    var open = d.status === "ouvert";
++    el.innerHTML =
++      '<div class="dsp">' +
++        '<div class="dsp-head"><div><div class="dsp-title">' + esc(d.reasonLabel) + "</div>" +
++        '<div class="dsp-sub">Commande #' + esc(d.orderId) + (d.store ? " · " + esc(d.store.name) : "") + " · " + money(d.amount) + "</div></div>" +
++        '<span class="dsp-badge ' + (open ? "open" : "closed") + '">' + esc(STATUS[d.status] || d.status) + "</span></div>" +
++        '<div class="dsp-desc">' + esc(d.description) + "</div>" +
++        (d.adminNote ? '<div class="dsp-decision"><strong>Décision de Shopika :</strong> ' + esc(d.adminNote) + "</div>" : "") +
++        '<div class="dsp-msgs" id="dspMsgs">' + (d.messages.length ? d.messages.map(function (m) { return messageHtml(m, d.viewerRole); }).join("") : '<p class="dsp-empty">Aucun message pour l’instant.</p>') + "</div>" +
++        (open
++          ? '<form class="dsp-form"><textarea maxlength="2000" rows="2" placeholder="Votre message…" aria-label="Votre message"></textarea>' +
++            '<div class="dsp-actions"><label class="dsp-attach">📎 Photo<input type="file" accept="image/jpeg,image/png,image/webp" hidden></label>' +
++            '<span class="dsp-file"></span><span class="dsp-error" role="alert"></span><button type="submit" class="dsp-send">Envoyer</button></div></form>'
++          : "") +
++      "</div>";
++
++    var box = el.querySelector("#dspMsgs");
++    if (box) box.scrollTop = box.scrollHeight;
++    var form = el.querySelector(".dsp-form");
++    if (!form) return;
++    var input = form.querySelector('input[type="file"]');
++    var fileLabel = form.querySelector(".dsp-file");
++    var errBox = form.querySelector(".dsp-error");
++    input.addEventListener("change", function () {
++      var f = input.files[0];
++      if (f && f.size > 5 * 1024 * 1024) { errBox.textContent = "Photo trop lourde (5 Mo maximum)."; input.value = ""; fileLabel.textContent = ""; return; }
++      errBox.textContent = "";
++      fileLabel.textContent = f ? f.name : "";
++    });
++    form.addEventListener("submit", function (e) {
++      e.preventDefault();
++      var text = form.querySelector("textarea").value.trim();
++      var file = input.files[0];
++      if (!text && !file) { errBox.textContent = "Écrivez un message ou joignez une photo."; return; }
++      var btn = form.querySelector(".dsp-send");
++      btn.disabled = true; btn.textContent = "Envoi…"; errBox.textContent = "";
++      Promise.resolve(file ? api.upload(file) : null)
++        .then(function (url) { return api.send(text, url); })
++        .then(function () { return api.reload(); })
++        .catch(function (err) {
++          errBox.textContent = (err && err.message) || "Envoi impossible, réessayez.";
++          btn.disabled = false; btn.textContent = "Envoyer";
++        });
++    });
++  }
++
++  global.DisputeThread = { render: render, STATUS: STATUS, ROLE: ROLE };
++})(window);
+diff --git a/apps/web/js/i18n.js b/apps/web/js/i18n.js
+index 920ad26..b071d08 100644
+--- a/apps/web/js/i18n.js
++++ b/apps/web/js/i18n.js
+@@ -242,7 +242,17 @@ const DICT = {
+   dashNoOrders: { fr: "Vous n'avez pas encore commandé. Explorez la marketplace !", en: "No orders yet. Explore the marketplace!" },
+   dashExplore: { fr: "Explorer la marketplace", en: "Explore the marketplace" },
+   dashSell: { fr: "Vendre sur Shopika", en: "Sell on Shopika" },
+-  dashSellSub: { fr: "Ouvrez votre boutique en quelques minutes.", en: "Open your shop in minutes." }
++  dashSellSub: { fr: "Ouvrez votre boutique en quelques minutes.", en: "Open your shop in minutes." },
++  disputeFormTitle: { fr: "Quel est le problème ?", en: "What is the problem?" },
++  disputeReasonLabel: { fr: "Motif", en: "Reason" },
++  disputeReasonNonRecu: { fr: "Colis non reçu", en: "Parcel not received" },
++  disputeReasonNonConforme: { fr: "Produit non conforme à la description", en: "Item not as described" },
++  disputeReasonEndommage: { fr: "Produit endommagé", en: "Item damaged" },
++  disputeReasonAutre: { fr: "Autre problème", en: "Other problem" },
++  disputeDescLabel: { fr: "Expliquez en quelques mots (10 caractères minimum)", en: "Explain briefly (10 characters minimum)" },
++  disputeSubmit: { fr: "Envoyer le litige", en: "Submit dispute" },
++  disputeCancel: { fr: "Annuler", en: "Cancel" },
++  disputeCardTitle: { fr: "Litige", en: "Dispute" }
+ };
+ 
+ function getLang() {
+diff --git a/apps/web/js/store.js b/apps/web/js/store.js
+index d7fd1e3..ce92a03 100644
+--- a/apps/web/js/store.js
++++ b/apps/web/js/store.js
+@@ -139,7 +139,22 @@ const Store = {
+     catch { return null; }
+   },
+   async confirmReception(id) { return Api.apiFetch(`/orders/${encodeURIComponent(id)}/confirm-reception`, { method: "POST" }); },
+-  async openDispute(id) { return Api.apiFetch(`/orders/${encodeURIComponent(id)}/dispute`, { method: "POST" }); },
++  async openDispute(id, { reason, description } = {}) { return Api.apiFetch(`/orders/${encodeURIComponent(id)}/dispute`, { method: "POST", body: { reason, description } }); },
++  // Litiges d'une de mes commandes (motif, description, messages), et échanges avec le marchand / Shopika.
++  async getOrderDisputes(orderId) { return Api.apiFetch(`/disputes/by-order/${encodeURIComponent(orderId)}`); },
++  async sendDisputeMessage(storeOrderId, body, attachmentUrl) {
++    return Api.apiFetch(`/disputes/${encodeURIComponent(storeOrderId)}/messages`, { method: "POST", body: { body, attachmentUrl: attachmentUrl || undefined } });
++  },
++  async uploadDisputeImage(file) {
++    const form = new FormData();
++    form.append("image", file);
++    const res = await fetch(window.SHOPIKA_CONFIG.API_BASE_URL.replace(/\/$/, "") + "/disputes/upload", {
++      method: "POST", headers: { Authorization: "Bearer " + Api.getToken() }, body: form,
++    });
++    const data = await res.json().catch(() => ({}));
++    if (!res.ok) throw new Error(data.message || data.error || "Envoi de la photo impossible.");
++    return data.url;
++  },
+   // Support : suggestions / questions à l'équipe (POST envoie aussi un e-mail à l'admin)
+   async sendSupportMessage(payload) { return Api.apiFetch(`/support`, { method: "POST", body: payload }); },
+   async getMySupportMessages() { return Api.apiFetch(`/support/my`); },
+diff --git a/packages/shared/dispute-thread.js b/packages/shared/dispute-thread.js
+new file mode 100644
+index 0000000..eba0e10
+--- /dev/null
++++ b/packages/shared/dispute-thread.js
+@@ -0,0 +1,83 @@
++/**
++ * Fil de discussion d'un litige — partagé par le site client et l'espace marchand.
++ * Source unique : packages/shared/dispute-thread.js  →  copié par `npm run sync:shared`.
++ *
++ *   DisputeThread.render(element, dispute, {
++ *     send(body, attachmentUrl)  → Promise   envoie un message
++ *     upload(file)               → Promise<string>   envoie une photo, renvoie son URL
++ *     reload()                   → Promise   recharge le litige puis rappelle render()
++ *   })
++ * `dispute` : objet renvoyé par GET /api/disputes/... (voir apps/api/src/modules/disputes).
++ */
++(function (global) {
++  "use strict";
++  var esc = function (s) {
++    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
++      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
++    });
++  };
++  var ROLE = { client: "Client", marchand: "Marchand", admin: "Équipe Shopika" };
++  var STATUS = { ouvert: "Litige en cours", resolu_marchand: "Tranché en faveur du marchand", resolu_client: "Tranché en faveur du client" };
++  var money = function (n) { return Math.round(Number(n) || 0).toLocaleString("fr-FR") + " FCFA"; };
++  var when = function (d) { return new Date(d).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); };
++  var safeUrl = function (u) { return /^https?:\/\//i.test(u || "") ? u : ""; };
++
++  function messageHtml(m, viewerRole) {
++    var mine = m.authorRole === viewerRole;
++    var img = safeUrl(m.attachmentUrl);
++    return '<div class="dsp-msg ' + (mine ? "mine" : "theirs") + " role-" + esc(m.authorRole) + '">' +
++      '<div class="dsp-who">' + esc(ROLE[m.authorRole] || m.authorRole) + (m.authorName && m.authorRole !== "admin" ? " · " + esc(m.authorName) : "") + " · " + when(m.createdAt) + "</div>" +
++      (m.body ? '<div class="dsp-body">' + esc(m.body) + "</div>" : "") +
++      (img ? '<a href="' + esc(img) + '" target="_blank" rel="noopener"><img class="dsp-img" src="' + esc(img) + '" alt="Pièce jointe" loading="lazy"></a>' : "") +
++      "</div>";
++  }
++
++  function render(el, d, api) {
++    var open = d.status === "ouvert";
++    el.innerHTML =
++      '<div class="dsp">' +
++        '<div class="dsp-head"><div><div class="dsp-title">' + esc(d.reasonLabel) + "</div>" +
++        '<div class="dsp-sub">Commande #' + esc(d.orderId) + (d.store ? " · " + esc(d.store.name) : "") + " · " + money(d.amount) + "</div></div>" +
++        '<span class="dsp-badge ' + (open ? "open" : "closed") + '">' + esc(STATUS[d.status] || d.status) + "</span></div>" +
++        '<div class="dsp-desc">' + esc(d.description) + "</div>" +
++        (d.adminNote ? '<div class="dsp-decision"><strong>Décision de Shopika :</strong> ' + esc(d.adminNote) + "</div>" : "") +
++        '<div class="dsp-msgs" id="dspMsgs">' + (d.messages.length ? d.messages.map(function (m) { return messageHtml(m, d.viewerRole); }).join("") : '<p class="dsp-empty">Aucun message pour l’instant.</p>') + "</div>" +
++        (open
++          ? '<form class="dsp-form"><textarea maxlength="2000" rows="2" placeholder="Votre message…" aria-label="Votre message"></textarea>' +
++            '<div class="dsp-actions"><label class="dsp-attach">📎 Photo<input type="file" accept="image/jpeg,image/png,image/webp" hidden></label>' +
++            '<span class="dsp-file"></span><span class="dsp-error" role="alert"></span><button type="submit" class="dsp-send">Envoyer</button></div></form>'
++          : "") +
++      "</div>";
++
++    var box = el.querySelector("#dspMsgs");
++    if (box) box.scrollTop = box.scrollHeight;
++    var form = el.querySelector(".dsp-form");
++    if (!form) return;
++    var input = form.querySelector('input[type="file"]');
++    var fileLabel = form.querySelector(".dsp-file");
++    var errBox = form.querySelector(".dsp-error");
++    input.addEventListener("change", function () {
++      var f = input.files[0];
++      if (f && f.size > 5 * 1024 * 1024) { errBox.textContent = "Photo trop lourde (5 Mo maximum)."; input.value = ""; fileLabel.textContent = ""; return; }
++      errBox.textContent = "";
++      fileLabel.textContent = f ? f.name : "";
++    });
++    form.addEventListener("submit", function (e) {
++      e.preventDefault();
++      var text = form.querySelector("textarea").value.trim();
++      var file = input.files[0];
++      if (!text && !file) { errBox.textContent = "Écrivez un message ou joignez une photo."; return; }
++      var btn = form.querySelector(".dsp-send");
++      btn.disabled = true; btn.textContent = "Envoi…"; errBox.textContent = "";
++      Promise.resolve(file ? api.upload(file) : null)
++        .then(function (url) { return api.send(text, url); })
++        .then(function () { return api.reload(); })
++        .catch(function (err) {
++          errBox.textContent = (err && err.message) || "Envoi impossible, réessayez.";
++          btn.disabled = false; btn.textContent = "Envoyer";
++        });
++    });
++  }
++
++  global.DisputeThread = { render: render, STATUS: STATUS, ROLE: ROLE };
++})(window);
+diff --git a/packages/shared/dispute.css b/packages/shared/dispute.css
+new file mode 100644
+index 0000000..5b63e61
+--- /dev/null
++++ b/packages/shared/dispute.css
+@@ -0,0 +1,27 @@
++/* Fil de litige — partagé client + marchand. Source : packages/shared/dispute.css */
++.dsp { display: grid; gap: 12px; }
++.dsp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
++.dsp-title { font-weight: 700; font-size: 16px; }
++.dsp-sub { font-size: 12.5px; color: var(--color-gray, var(--text-secondary, #6b6e80)); margin-top: 2px; }
++.dsp-badge { font-size: 12px; font-weight: 700; padding: 5px 11px; border-radius: 999px; white-space: nowrap; }
++.dsp-badge.open { background: rgba(250, 23, 87, .12); color: #d6224a; }
++.dsp-badge.closed { background: rgba(18, 135, 90, .13); color: #12875a; }
++.dsp-desc { padding: 12px 14px; border-radius: 12px; background: rgba(127, 127, 150, .1); font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
++.dsp-decision { padding: 12px 14px; border-radius: 12px; background: rgba(18, 135, 90, .1); font-size: 14px; line-height: 1.55; }
++.dsp-msgs { display: grid; gap: 10px; max-height: 360px; overflow-y: auto; padding: 4px 2px; }
++.dsp-empty { text-align: center; font-size: 13px; color: var(--color-gray, var(--text-muted, #8a8da0)); padding: 14px 0; }
++.dsp-msg { max-width: 86%; padding: 10px 13px; border-radius: 14px; background: rgba(127, 127, 150, .12); }
++.dsp-msg.mine { justify-self: end; background: rgba(250, 23, 87, .12); }
++.dsp-msg.role-admin { background: rgba(18, 135, 90, .13); }
++.dsp-who { font-size: 11.5px; font-weight: 600; opacity: .7; margin-bottom: 3px; }
++.dsp-body { font-size: 14px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
++.dsp-img { display: block; max-width: 220px; max-height: 180px; border-radius: 10px; margin-top: 8px; object-fit: cover; }
++.dsp-form { display: grid; gap: 8px; }
++.dsp-form textarea { width: 100%; resize: vertical; min-height: 64px; padding: 10px 12px; border-radius: 12px; border: 1.5px solid var(--color-line, var(--border-color, #ddd)); background: transparent; color: inherit; font: inherit; }
++.dsp-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
++.dsp-attach { cursor: pointer; font-size: 13px; font-weight: 600; padding: 7px 12px; border-radius: 999px; border: 1.5px solid var(--color-line, var(--border-color, #ddd)); }
++.dsp-file { font-size: 12px; opacity: .7; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.dsp-error { color: #d6224a; font-size: 12.5px; flex: 1; }
++.dsp-send { margin-left: auto; padding: 9px 20px; border: 0; border-radius: 999px; font-weight: 700; color: #fff; cursor: pointer; background: linear-gradient(135deg, #FA1757, #FC7914); }
++.dsp-send:disabled { opacity: .6; cursor: wait; }
++@media (prefers-reduced-motion: no-preference) { .dsp-msg { animation: mt-fade-in .25s ease both; } }
+diff --git a/scripts/sync-shared.js b/scripts/sync-shared.js
+index 05b08bf..a6fb030 100644
+--- a/scripts/sync-shared.js
++++ b/scripts/sync-shared.js
+@@ -16,11 +16,11 @@ const SHARED = path.join(ROOT, "packages", "shared");
+ const TARGETS = [
+   {
+     name: "web", dir: "apps/web",
+-    files: { "update-manager.js": "js/update-manager.js", "motion.js": "js/motion.js", "motion.css": "css/motion.css" },
++    files: { "update-manager.js": "js/update-manager.js", "motion.js": "js/motion.js", "motion.css": "css/motion.css", "dispute-thread.js": "js/dispute-thread.js", "dispute.css": "css/dispute.css" },
+   },
+   {
+     name: "merchant", dir: "apps/merchant",
+-    files: { "update-manager.js": "update-manager.js", "motion.js": "motion.js", "motion.css": "motion.css" },
++    files: { "update-manager.js": "update-manager.js", "motion.js": "motion.js", "motion.css": "motion.css", "dispute-thread.js": "dispute-thread.js", "dispute.css": "dispute.css" },
+   },
+   { name: "admin", dir: "apps/admin", files: { "update-manager.js": "public/update-manager.js" } },
+ ];
